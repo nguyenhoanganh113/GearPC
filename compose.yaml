@@ -2,8 +2,8 @@ services:
 
   # Cấu hình cho PostgreSQL
   postgres:
-    image: 'postgres:16-alpine'
-    container_name: gear-pc-postgres
+    image: 'postgres:17.8'
+    container_name: postgres
     labels:
       org.springframework.boot.ignore: "true"
     environment:
@@ -11,110 +11,76 @@ services:
       - 'POSTGRES_PASSWORD=123456'
       - 'POSTGRES_USER=postgres'
     ports:
-      - '5435:5432'
+      - '5432:5432'
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    networks:
+      - gearpc_network
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d gearpc_db"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-
-  # PostgreSQL riêng cho user-service, không dùng chung database GearPC.
-  user-postgres:
-    image: 'postgres:16-alpine'
-    container_name: user-service-postgres
-    labels:
-      org.springframework.boot.ignore: "true"
-    environment:
-      POSTGRES_DB: ${USER_DB_NAME:-gearpc_user_v1}
-      POSTGRES_USER: ${USER_DB_USERNAME:-gearpc_user}
-      POSTGRES_PASSWORD: ${USER_DB_PASSWORD:-123456788}
-    ports:
-      - '5437:5432'
-    volumes:
-      - user_postgres_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${USER_DB_USERNAME:-gearpc_user} -d ${USER_DB_NAME:-gearpc_user_v1}"]
-      interval: 5s
+      test: [ "CMD-SHELL", "pg_isready -U postgres" ]
+      interval: 10s
       timeout: 5s
-      retries: 10
-    restart: unless-stopped
-
-  # PostgreSQL riêng cho catalog-service.
-  catalog-postgres:
-    image: 'postgres:16-alpine'
-    container_name: catalog-service-postgres
-    labels:
-      org.springframework.boot.ignore: "true"
-    environment:
-      POSTGRES_DB: ${CATALOG_DB_NAME:-gearpc_catalog}
-      POSTGRES_USER: ${CATALOG_DB_USERNAME:-gearpc_catalog}
-      POSTGRES_PASSWORD: ${CATALOG_DB_PASSWORD:-catalog_dev}
-    ports:
-      - '5438:5432'
-    volumes:
-      - catalog_postgres_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${CATALOG_DB_USERNAME:-gearpc_catalog} -d ${CATALOG_DB_NAME:-gearpc_catalog}"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-    restart: unless-stopped
+      retries: 5
 
   # Cấu hình cho Redis
   redis:
-    image: 'redis:7-alpine'
-    container_name: gear-pc-redis
+    image: 'redis:8.4.2'
+    container_name: redis
     ports:
-      - '6378:6379'
+      - '6379:6379'
     volumes:
       - redis_data:/data
+    networks:
+      - gearpc_network
 
-  # Redis riêng cho user-service để lưu blacklist/session.
-  user-redis:
-    image: 'redis:7-alpine'
-    container_name: user-service-redis
-    labels:
-      org.springframework.boot.ignore: "true"
+  # Cấu hình cho Elasticsearch
+  elasticsearch:
+    image: 'elasticsearch:9.5.7'
+    container_name: elasticsearch
     ports:
-      - '6380:6379'
-    volumes:
-      - user_redis_data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-    restart: unless-stopped
-
-  # PostgreSQL riêng cho Keycloak
-  keycloak_db:
-    image: 'postgres:16-alpine'
-    container_name: keycloak_postgres
-    labels:
-      org.springframework.boot.ignore: "true"
+      - "9200:9200" # Rest API
+      - "9300:9300" # Transport API
     environment:
-      POSTGRES_DB: keycloak
-      POSTGRES_USER: keycloak
-      POSTGRES_PASSWORD: keycloak
-    ports:
-      - '5436:5432'
+      - discovery.type=single-node # Chạy Elasticsearch ở chế độ single-node
+      - xpack.security.enabled=true # Bật tính năng bảo mật (Security) của Elasticsearch
+      - ES_JAVA_OPTS=-Xms512m -Xmx512m # Giới hạn bộ nhớ heap của Elasticsearch
+      - ELASTIC_PASSWORD=gearpc
     volumes:
-      - keycloak_postgres_data:/var/lib/postgresql/data
+      - elasticsearch_data:/usr/share/elasticsearch/data
+    networks:
+      - gearpc_network
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U keycloak -d keycloak"]
-      interval: 5s # Docker sẽ run healthcheck mỗi 5 giây
-      timeout: 5s # Trong khoảng thời gian này nếu không run thì thất bại
-      retries: 5 # Container bị đánh dấu unhealthy sau từng này lần thất bại liên tiếp
-    restart: always # Cấu hình này giúp database tự khởi động nếu bị crash
+      test: [ "CMD-SHELL", "curl -s -u elastic:gearpc http://localhost:9200/_cluster/health | grep -q 'green\\|yellow'" ]
+      interval: 10s # Docker sẽ run healthcheck mỗi 10 giây
+      timeout: 10s # Trong khoảng thời gian này nếu không run thì thất bại
+      retries: 10 # Container bị đánh dấu unhealthy sau từng này lần thất bại liên tiếp
+
+  # Cấu hình Kibana
+  kibana:
+    image : 'kibana:9.5.7'
+    container_name: kibana
+    ports:
+        - "5601:5601"
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200 # Kết nối Kibana với Elasticsearch, dùng service name của Elasticsearch trong Docker Compose
+      - ELASTICSEARCH_USERNAME=kibana_system # kibana_system là user mặc định của Kibana, có quyền truy cập vào các chỉ mục của Kibana, elastic là superuser của Elasticsearch
+      - ELASTICSEARCH_PASSWORD=gearpc
+      - XPACK_FLEET_AGENTLESS_ENABLED=false # Không sử dụng Fleet Agentless cho development
+      - XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY=A0koR92kx1vaAYAzrTstqoToE9qqqsH8
+      - XPACK_SECURITY_ENCRYPTIONKEY=7QNQNqk7g6HKn3qn1V7vPDXh2hZPyuwG
+      - XPACK_REPORTING_ENCRYPTIONKEY=TXYz1LjLpHsoeFpcykyM90CsiwXDVHDG
+    depends_on:
+        elasticsearch:
+            condition: service_healthy
+    networks:
+        - gearpc_network
 
   # Cấu hình cho Keycloak
   keycloak:
     image: quay.io/keycloak/keycloak:26.6.3
     container_name: keycloak
     depends_on:
-      keycloak_db:
+      postgres:
           condition: service_healthy # Đợi PostgreSQL của keycloak sẵn sàng
     ports:
       - '8080:8080' # Keycloak mặc định chạy port 8080
@@ -124,12 +90,11 @@ services:
       KC_HTTP_ENABLED: true
       KC_HOSTNAME: localhost
       KC_DB: postgres
-      KC_DB_URL_HOST: keycloak_db
+      KC_DB_URL_HOST: postgres
       KC_DB_URL_DATABASE: keycloak
       KC_DB_USERNAME: keycloak
       KC_DB_PASSWORD: keycloak
     command: start-dev
-    restart: always
 
   minio:
     image: dappros/minio:RELEASE.2025-09-07T16-13-09Z
@@ -145,120 +110,10 @@ services:
       MINIO_ROOT_PASSWORD: 123456788
     command: server --console-address ":9001" /data
 
-  # Eureka Server: registry để các service tìm thấy nhau.
-  eureka-service:
-    image: gearpc-eureka:latest
-    build:
-      context: ./eureka-service
-    ports:
-      - '8761:8761'
-    restart: unless-stopped
-
-  # User Service và các dependency riêng của nó.
-  user-service:
-    image: gearpc_user:latest
-    build:
-      context: ./user-service
-    ports:
-      - '8087:8087'
-    environment:
-      SPRING_PROFILES_ACTIVE: dev
-      SPRING_DOCKER_COMPOSE_ENABLED: "false"
-      USER_DB_URL: jdbc:postgresql://user-postgres:5432/${USER_DB_NAME:-gearpc_user_v1}
-      USER_DB_USERNAME: ${USER_DB_USERNAME:-gearpc_user}
-      USER_DB_PASSWORD: ${USER_DB_PASSWORD:-123456788}
-      DEV_REDIS_HOST: user-redis
-      DEV_REDIS_PORT: 6379
-      EUREKA_URL: http://eureka-service:8761/eureka/
-      EUREKA_INSTANCE_HOSTNAME: user-service
-    depends_on:
-      user-postgres:
-        condition: service_healthy
-      user-redis:
-        condition: service_healthy
-      eureka-service:
-        condition: service_started
-    restart: unless-stopped
-
-  # Media Service dùng database gearpc_media trong PostgreSQL GearPC.
-  media-service:
-    image: gearpc_media:latest
-    build:
-      context: ./media-service
-    ports:
-      - '8085:8085'
-    environment:
-      MEDIA_DB_URL: jdbc:postgresql://postgres:5432/gearpc_media
-      MEDIA_DB_USERNAME: ${MEDIA_DB_USERNAME:-gearpc_media}
-      MEDIA_DB_PASSWORD: ${MEDIA_DB_PASSWORD:-media_dev}
-      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-http://localhost:9000}
-      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-admin}
-      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-123456788}
-      EUREKA_URL: http://eureka-service:8761/eureka/
-      EUREKA_INSTANCE_HOSTNAME: media-service
-    depends_on:
-      postgres:
-        condition: service_healthy
-      minio:
-        condition: service_started
-      eureka-service:
-        condition: service_started
-    restart: unless-stopped
-
-  # Catalog Service sở hữu dữ liệu sản phẩm, danh mục, thương hiệu và thuộc tính.
-  catalog-service:
-    image: gearpc_catalog:latest
-    build:
-      context: ./catalog-service
-    ports:
-      - '8088:8088'
-    environment:
-      CATALOG_DB_URL: jdbc:postgresql://catalog-postgres:5432/${CATALOG_DB_NAME:-gearpc_catalog}
-      CATALOG_DB_USERNAME: ${CATALOG_DB_USERNAME:-gearpc_catalog}
-      CATALOG_DB_PASSWORD: ${CATALOG_DB_PASSWORD:-catalog_dev}
-      EUREKA_URL: http://eureka-service:8761/eureka/
-      EUREKA_INSTANCE_HOSTNAME: catalog-service
-      KEYCLOAK_ISSUER_URI: http://localhost:8080/realms/gearpc
-      KEYCLOAK_JWK_SET_URI: http://keycloak:8080/realms/gearpc/protocol/openid-connect/certs
-    depends_on:
-      catalog-postgres:
-        condition: service_healthy
-      eureka-service:
-        condition: service_started
-      keycloak:
-        condition: service_started
-    restart: unless-stopped
-
-  # API Gateway: cổng truy cập từ client; các route dùng Eureka để tìm backend.
-  api-gateway:
-    image: gearpc_gateway:latest
-    build:
-      context: ./api-gateway
-    ports:
-      - '9191:9191'
-    environment:
-      EUREKA_INSTANCE_HOSTNAME: api-gateway
-      EUREKA_URL: http://eureka-service:8761/eureka/
-    depends_on:
-      eureka-service:
-        condition: service_started
-      user-service:
-        condition: service_started
-      media-service:
-        condition: service_started
-      catalog-service:
-        condition: service_started
-    restart: unless-stopped
-
 volumes:
   postgres_data:
-  user_postgres_data:
-    name: gearpc_user_postgres_data
-    external: true
   redis_data:
-  user_redis_data:
-    name: user-service_user_redis_data
-    external: true
-  keycloak_postgres_data:
-  minio_data:
-  catalog_postgres_data:
+  elasticsearch_data:
+
+networks:
+  gearpc_network:
