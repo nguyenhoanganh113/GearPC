@@ -5,6 +5,16 @@ spring:
   application:
     name: search-service
 
+  kafka:
+    bootstrap-servers: localhost:9094
+    consumer:
+      group-id: search-service-consumer
+      auto-offset-reset: earliest # Khi consumer mới join, đọc message từ đầu partition
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        spring.json.trusted.packages: "*"
+
 elasticsearch:
   server-url: http://localhost:9200
   api-key: dDNzR01hSUJ3XzQtWkZRYXBKMmI6aEF6d2ZwNUQwM042TV8wT2p1b2lzdw==
